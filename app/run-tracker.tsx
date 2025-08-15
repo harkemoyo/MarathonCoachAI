@@ -1,7 +1,8 @@
 // app/run-tracker.tsx
-import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
+import * as Location from 'expo-location';
 import { useRouter } from 'expo-router';
-import { useState, useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
 export default function RunTracker() {
   const router = useRouter();
@@ -9,148 +10,140 @@ export default function RunTracker() {
   const [distance, setDistance] = useState(0);
   const [time, setTime] = useState(0);
   const [pace, setPace] = useState(0);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Simulated timer effect
+  const watchId = useRef<any>(null); // Works for both LocationSubscription and mock interval
+  const timerRef = useRef<number | null>(null);
+  const lastPosition = useRef<Location.LocationObject | null>(null);
+
   useEffect(() => {
-    let interval: NodeJS.Timeout;
-    if (isRunning) {
-      interval = setInterval(() => {
-        setTime(prev => prev + 1);
-        // Simulate distance increase (remove in real implementation)
-        setDistance(prev => prev + (Math.random() * 5));
+    return () => {
+      if (timerRef.current !== null) clearInterval(timerRef.current);
+      if (Platform.OS !== 'web') {
+        watchId.current?.remove?.();
+      } else if (watchId.current) {
+        clearInterval(watchId.current);
+      }
+    };
+  }, []);
+
+  const calculateDistance = (lat1: number, lon1: number, lat2: number, lon2: number): number => {
+    const R = 6371e3;
+    const φ1 = (lat1 * Math.PI) / 180;
+    const φ2 = (lat2 * Math.PI) / 180;
+    const Δφ = ((lat2 - lat1) * Math.PI) / 180;
+    const Δλ = ((lon2 - lon1) * Math.PI) / 180;
+    const a =
+      Math.sin(Δφ / 2) ** 2 +
+      Math.cos(φ1) * Math.cos(φ2) * Math.sin(Δλ / 2) ** 2;
+    return R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+  };
+
+  const startRun = async () => {
+    setErrorMsg(null);
+    setDistance(0);
+    setTime(0);
+    setPace(0);
+
+    // Start timer
+    timerRef.current = setInterval(() => {
+      setTime((prev) => prev + 1);
+    }, 1000);
+
+    if (Platform.OS !== 'web') {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== 'granted') {
+        setErrorMsg('Permission to access location was denied');
+        stopRun();
+        return;
+      }
+
+      watchId.current = await Location.watchPositionAsync(
+        {
+          accuracy: Location.Accuracy.BestForNavigation,
+          timeInterval: 1000,
+          distanceInterval: 1,
+        },
+        (location) => {
+          if (lastPosition.current) {
+            const newDistance = calculateDistance(
+              lastPosition.current.coords.latitude,
+              lastPosition.current.coords.longitude,
+              location.coords.latitude,
+              location.coords.longitude
+            );
+            setDistance((prev) => {
+              const total = prev + newDistance;
+              setPace(time > 0 ? (time / 60) / (total / 1000) : 0);
+              return total;
+            });
+          }
+          lastPosition.current = location;
+        }
+      );
+    } else {
+      // Web: Simulated GPS updates
+      let mockDistance = 0;
+      watchId.current = setInterval(() => {
+        mockDistance += 10; // 10 meters per second
+        setDistance((prev) => {
+          const total = prev + 10;
+          setPace(time > 0 ? (time / 60) / (total / 1000) : 0);
+          return total;
+        });
       }, 1000);
     }
-    return () => clearInterval(interval);
-  }, [isRunning]);
 
-  const toggleRun = () => {
-    setIsRunning(!isRunning);
+    setIsRunning(true);
+  };
+
+  const stopRun = () => {
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    if (Platform.OS !== 'web') {
+      watchId.current?.remove?.();
+    } else if (watchId.current) {
+      clearInterval(watchId.current);
+    }
+    watchId.current = null;
+    setIsRunning(false);
   };
 
   const formatTime = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
     const secs = seconds % 60;
-    return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+    return `${mins}:${secs.toString().padStart(2, '0')}`;
   };
+
+  const formatDistance = (meters: number) => (meters / 1000).toFixed(2);
 
   return (
     <View style={styles.container}>
-      <View style={styles.header}>
-        <Text style={styles.title}>Run Tracker</Text>
-      </View>
+      <Text style={styles.distance}>{formatDistance(distance)} km</Text>
+      <Text style={styles.time}>{formatTime(time)}</Text>
+      <Text style={styles.pace}>Pace: {pace.toFixed(2)} min/km</Text>
+      {errorMsg && <Text style={styles.error}>{errorMsg}</Text>}
 
-      <View style={styles.statsContainer}>
-        <View style={styles.statBox}>
-          <Text style={styles.statValue}>{distance.toFixed(2)}</Text>
-          <Text style={styles.statLabel}>km</Text>
-        </View>
-        
-        <View style={styles.statBox}>
-          <Text style={styles.statValue}>{formatTime(time)}</Text>
-          <Text style={styles.statLabel}>Time</Text>
-        </View>
-        
-        <View style={styles.statBox}>
-          <Text style={styles.statValue}>{pace.toFixed(1)}</Text>
-          <Text style={styles.statLabel}>min/km</Text>
-        </View>
-      </View>
-
-      <TouchableOpacity 
-        style={[styles.actionButton, isRunning && styles.stopButton]}
-        onPress={toggleRun}
+      <TouchableOpacity
+        style={[styles.button, isRunning ? styles.stopButton : styles.startButton]}
+        onPress={isRunning ? stopRun : startRun}
       >
-        <Text style={styles.actionButtonText}>
-          {isRunning ? 'Stop' : 'Start Run'}
-        </Text>
+        <Text style={styles.buttonText}>{isRunning ? 'Stop Run' : 'Start Run'}</Text>
       </TouchableOpacity>
-
-      <View style={styles.footer}>
-        <Text style={styles.coachTip}>
-          {isRunning 
-            ? "Keep going! You're doing great!" 
-            : "Ready to start your training?"}
-        </Text>
-      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#f8f9fa',
-  },
-  header: {
-    padding: 20,
-    borderBottomWidth: 1,
-    borderBottomColor: '#e2e8f0',
-    backgroundColor: 'white',
-  },
-  title: {
-    fontSize: 24,
-    fontWeight: 'bold',
-    color: '#1a365d',
-    textAlign: 'center',
-  },
-  statsContainer: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    padding: 20,
-    marginTop: 20,
-  },
-  statBox: {
-    alignItems: 'center',
-    flex: 1,
-    padding: 15,
-    backgroundColor: 'white',
-    marginHorizontal: 5,
-    borderRadius: 10,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.1,
-    shadowRadius: 2,
-    elevation: 1,
-  },
-  statValue: {
-    fontSize: 24,
-    fontWeight: 'bold',
-    color: '#2d3748',
-  },
-  statLabel: {
-    fontSize: 14,
-    color: '#718096',
-    marginTop: 4,
-  },
-  actionButton: {
-    backgroundColor: '#3182ce',
-    padding: 20,
-    borderRadius: 50,
-    margin: 40,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.2,
-    shadowRadius: 4,
-    elevation: 3,
-  },
-  stopButton: {
-    backgroundColor: '#e53e3e',
-  },
-  actionButtonText: {
-    color: 'white',
-    fontSize: 20,
-    fontWeight: 'bold',
-  },
-  footer: {
-    padding: 20,
-    alignItems: 'center',
-  },
-  coachTip: {
-    fontSize: 16,
-    color: '#4a5568',
-    textAlign: 'center',
-    fontStyle: 'italic',
-  },
+  container: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#f8f9fa', padding: 20 },
+  distance: { fontSize: 48, fontWeight: 'bold', marginBottom: 10 },
+  time: { fontSize: 36, marginBottom: 10 },
+  pace: { fontSize: 24, marginBottom: 30, color: '#666' },
+  button: { paddingHorizontal: 30, paddingVertical: 15, borderRadius: 25, width: 200, alignItems: 'center' },
+  startButton: { backgroundColor: '#4CAF50' },
+  stopButton: { backgroundColor: '#F44336' },
+  buttonText: { color: 'white', fontSize: 18, fontWeight: 'bold' },
+  error: { color: 'red', marginBottom: 20 },
 });
